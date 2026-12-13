@@ -1,6 +1,5 @@
 # CMS-4-capas
 
-# Despliegue de WordPress en Arquitectura de 4 Capas con Alta Disponibilidad
 
 Proyecto de infraestructura como código (IaC) con **Vagrant** y **VirtualBox** sobre **Debian 12 (Bookworm)** que despliega un CMS **WordPress** distribuido en **4 capas desacopladas** y **8 máquinas virtuales**, con balanceo de carga en capa web y base de datos, almacenamiento compartido por NFS, ejecución remota de PHP-FPM y replicación síncrona multi-maestro mediante **MariaDB Galera Cluster**.
 
