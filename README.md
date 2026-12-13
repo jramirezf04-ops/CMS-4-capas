@@ -216,8 +216,38 @@ listen.allowed_clients = 192.168.50.11,192.168.50.12
 
 ## 4. Verificaciones técnicas y pruebas de alta disponibilidad
 
-### 4.1. Caída de un servidor web
-Se detiene el servicio `nginx` en `serverweb1Javier` y se realizan peticiones a `http://localhost:8080/`. El balanceador detecta el fallo de forma transparente y dirige todo el tráfico a `serverweb2Javier` manteniendo respuestas `200 OK`:
+### 4.1. Clúster Galera y balanceo en HAProxy
+Se comprueba que los tres nodos están sincronizados (`wsrep_cluster_size = 3`, `Primary`, `Synced`) y que las consultas lanzadas desde `serverNFSJavier` hacia HAProxy (`192.168.50.20`) rotan en *round-robin* por los tres nodos:
+
+```powershell
+vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep_cluster_size|wsrep_cluster_status|wsrep_local_state_comment|wsrep_incoming_addresses'"
+vagrant ssh serverNFSJavier -c "for i in 1 2 3 4 5 6; do sudo -u www-data wp --path=/var/www/wordpress db query 'SELECT @@hostname;' --skip-column-names; done"
+```
+
+![Clúster Galera y balanceo HAProxy](images/galera-haproxy.png)
+
+### 4.2. Almacenamiento compartido NFS y PHP-FPM remoto
+Se verifica que ambos servidores web tienen montado el recurso `192.168.50.15:/var/www/wordpress` y que `php-fpm8.2` escucha en el puerto TCP `9000`:
+
+```powershell
+vagrant ssh serverweb1Javier -c "df -h /var/www/wordpress"
+vagrant ssh serverweb2Javier -c "df -h /var/www/wordpress"
+vagrant ssh serverNFSJavier -c "sudo ss -tlnp | grep 9000"
+```
+
+![Montaje NFS y PHP-FPM remoto](images/nfs-phpfpm.png)
+
+### 4.3. Balanceo de carga HTTP
+Lanzando 6 peticiones consecutivas al balanceador, todas devuelven `HTTP/1.1 200 OK` alternando de forma equilibrada entre `serverweb1Javier` y `serverweb2Javier` según la cabecera `X-Served-By`:
+
+```powershell
+1..6 | ForEach-Object { curl.exe -sI http://localhost:8080/ | Select-String "HTTP/|X-Served-By" }
+```
+
+![Balanceo HTTP round-robin](images/balanceo-http.png)
+
+### 4.4. Tolerancia a fallos en capa web
+Al detener Nginx en `serverweb1Javier`, el balanceador redirige automáticamente todas las peticiones a `serverweb2Javier` sin pérdida de servicio (`HTTP/1.1 200 OK`):
 
 ```powershell
 vagrant ssh serverweb1Javier -c "sudo systemctl stop nginx"
@@ -227,8 +257,8 @@ vagrant ssh serverweb1Javier -c "sudo systemctl start nginx"
 
 ![Prueba de caída en capa web](images/ha-caida-web.png)
 
-### 4.2. Caída y recuperación automática de un nodo de Galera
-Se detiene `mariadb` en `serverdatos3Javier`. El clúster mantiene el quórum (`wsrep_cluster_size = 2`, `Primary`, `Synced`), HAProxy deja de enviar tráfico al nodo caído y WordPress sigue sirviendo `200 OK`. Al arrancar de nuevo el servicio, el nodo 3 se reincorpora y resincroniza automáticamente (`wsrep_cluster_size = 3`):
+### 4.5. Tolerancia a fallos en capa de datos
+Al detener MariaDB en `serverdatos3Javier`, el clúster conserva el quórum (`wsrep_cluster_size = 2`, `Primary`, `Synced`), HAProxy deja de enviarle consultas y WordPress sigue operativo. Al arrancar el nodo de nuevo, se reincorpora y resincroniza automáticamente (`wsrep_cluster_size = 3`):
 
 ```powershell
 vagrant ssh serverdatos3Javier -c "sudo systemctl stop mariadb"
@@ -241,23 +271,27 @@ vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep
 
 ![Prueba de caída y recuperación en Galera](images/ha-caida-bbdd.png)
 
+---
 
 ## 5. Rearranque del clúster Galera tras un apagado total
 
-Si se apagan todas las máquinas virtuales (`vagrant halt`), Galera no arranca automáticamente un clúster nuevo para evitar *split-brain*. Para levantarlo de forma segura tras encender las VMs:
+Si se apagan todas las máquinas virtuales (`vagrant halt`), Galera no inicia automáticamente un clúster nuevo para prevenir situaciones de *split-brain*. Tras volver a encender las máquinas (`vagrant up`), el procedimiento seguro para levantar el clúster consiste en identificar el nodo más actualizado (revisando `/var/lib/mysql/grastate.dat`) y ejecutar el *bootstrap* en él:
 
 ```powershell
-# 1. Asegurar que MariaDB está detenido en los 3 nodos
+# 1. Asegurar que MariaDB está detenido en los tres nodos
 vagrant ssh serverdatos3Javier -c "sudo systemctl stop mariadb"
 vagrant ssh serverdatos2Javier -c "sudo systemctl stop mariadb"
 vagrant ssh serverdatosJavier  -c "sudo systemctl stop mariadb"
 
-# 2. Habilitar bootstrap en el nodo más actualizado e iniciar el clúster
+# 2. Habilitar el bootstrap en el nodo primario e iniciar el clúster
 vagrant ssh serverdatosJavier -c "sudo sed -i 's/safe_to_bootstrap: 0/safe_to_bootstrap: 1/' /var/lib/mysql/grastate.dat && sudo galera_new_cluster"
 
-# 3. Unir los nodos restantes
+# 3. Incorporar los nodos restantes
 vagrant ssh serverdatos2Javier -c "sudo systemctl start mariadb"
 vagrant ssh serverdatos3Javier -c "sudo systemctl start mariadb"
+
+# 4. Verificar que los tres nodos están sincronizados
+vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep_cluster_size|wsrep_cluster_status|wsrep_local_state_comment'"
 ```
 
 ---
@@ -265,11 +299,31 @@ vagrant ssh serverdatos3Javier -c "sudo systemctl start mariadb"
 ## 6. Problemas encontrados y soluciones aplicadas
 
 1. **Bucle de redirecciones (`301 Moved Permanently` / `ERR_TOO_MANY_REDIRECTS`) en WordPress:**
-   * **Causa:** En Debian 12 (Bookworm), el archivo por defecto `/etc/nginx/fastcgi_params` define `fastcgi_param HTTP_HOST $host;` en lugar de `$http_host` por motivos de seguridad. Esto eliminaba el puerto `:8080` al reenviar la petición a PHP-FPM, provocando que WordPress (configurado con `http://localhost:8080`) redirigiera indefinidamente a sí mismo.
+   * **Causa:** En Debian 12 (Bookworm), el archivo `/etc/nginx/fastcgi_params` establece por defecto `fastcgi_param HTTP_HOST $host;` en lugar de `$http_host` como medida de seguridad. Al usar un puerto no estándar (`8080`), `$host` eliminaba el número de puerto antes de pasarlo a PHP-FPM, provocando que WordPress (configurado con `http://localhost:8080`) redirigiera indefinidamente hacia sí mismo.
    * **Solución:** Se añadió explícitamente `fastcgi_param HTTP_HOST $http_host;` después de `include fastcgi_params;` en `provision/web.sh` y se reaplicó la configuración con `vagrant provision serverweb1Javier serverweb2Javier`.
 
 2. **Pérdida de conectividad interna y quórum de Galera tras `vagrant suspend` / `vagrant resume`:**
-   * **Causa:** Al suspender y reanudar las máquinas en VirtualBox, algunas interfaces de red interna (`eth1`) perdieron comunicación con el switch virtual (100% de pérdida de paquetes) y el clúster Galera perdió el quórum al despertarse los nodos de forma asíncrona, generando un error `500` (*Database Error*) en WordPress.
-   * **Solución:** Se realizó un reinicio limpio de los nodos de base de datos con `vagrant reload serverdatosJavier serverdatos2Javier serverdatos3Javier` para restaurar la red interna y se reanudó el clúster ejecutando el procedimiento de *bootstrap* con `galera_new_cluster`.
+   * **Causa:** Al suspender y reanudar las máquinas en VirtualBox, algunas interfaces de red interna (`eth1`) quedaron incomunicadas en el switch virtual (100% de pérdida de paquetes) y el clúster Galera perdió el quórum al despertarse los nodos de forma asíncrona, provocando errores `500` (*Error establishing a database connection*) en WordPress.
+   * **Solución:** Se reiniciaron limpiamente los tres nodos de datos con `vagrant reload serverdatosJavier serverdatos2Javier serverdatos3Javier` para restablecer la red interna y se reanudó el clúster ejecutando el procedimiento de *bootstrap* con `galera_new_cluster`.
 
+---
 
+## 7. Screencast de demostración
+
+* **Enlace al vídeo (máx. 10 minutos):** [Pendiente de añadir enlace al screencast]
+
+---
+
+## 8. Bibliografía y uso de herramientas de IA
+
+### Documentación técnica consultada
+* **Vagrant Documentation:** [https://developer.hashicorp.com/vagrant/docs](https://developer.hashicorp.com/vagrant/docs)
+* **Nginx Documentation (HTTP Load Balancing & Real IP Module):** [https://nginx.org/en/docs/](https://nginx.org/en/docs/)
+* **MariaDB Knowledge Base (Galera Cluster):** [https://mariadb.com/kb/en/galera-cluster/](https://mariadb.com/kb/en/galera-cluster/)
+* **HAProxy Configuration Manual:** [https://docs.haproxy.org/](https://docs.haproxy.org/)
+* **WordPress & WP-CLI Documentation:** [https://developer.wordpress.org/](https://developer.wordpress.org/)
+
+### Uso de herramientas de Inteligencia Artificial
+* **Herramienta:** Google Gemini.
+* **Finalidad:** Apoyo en el diagnóstico y resolución de incidencias durante el despliegue (bucle `301` por `fastcgi_params` en Debian Bookworm y recuperación del quórum de Galera tras `vagrant suspend/resume`), verificación de pruebas de alta disponibilidad y estructuración de la documentación técnica.
+* **Fecha de uso:** Diciembre de 2026.
