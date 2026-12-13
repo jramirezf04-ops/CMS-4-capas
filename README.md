@@ -90,7 +90,6 @@ El aislamiento de red garantiza que únicamente el balanceador de entrada sea ac
 | **Capa 4 (Datos)** | `serverdatos2Javier` | `192.168.50.32` | 1024 MB | **MariaDB 10.11 + Galera Cluster** |
 | **Capa 4 (Datos)** | `serverdatos3Javier` | `192.168.50.33` | 1024 MB | **MariaDB 10.11 + Galera Cluster** |
 
----
 
 ## 2. Estructura del proyecto y despliegue
 
@@ -142,7 +141,6 @@ Una vez finalizado el aprovisionamiento, WordPress está accesible en **`http://
 
 ![Portada de WordPress](images/portada-wordpress.png)
 
----
 
 ## 3. Instalación y configuración paso a paso
 
@@ -212,7 +210,6 @@ listen.allowed_clients = 192.168.50.11,192.168.50.12
 * Se reenvían las cabeceras necesarias (`Host $http_host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`) hacia los backends.
 * Se configura un `log_format` personalizado en `/var/log/nginx/access.log` que incluye la variable `$upstream_addr` para auditar a qué servidor web se envió cada petición.
 
----
 
 ## 4. Verificaciones técnicas y pruebas de alta disponibilidad
 
@@ -271,7 +268,6 @@ vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep
 
 ![Prueba de caída y recuperación en Galera](images/ha-caida-bbdd.png)
 
----
 
 ## 5. Rearranque del clúster Galera tras un apagado total
 
@@ -294,7 +290,6 @@ vagrant ssh serverdatos3Javier -c "sudo systemctl start mariadb"
 vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep_cluster_size|wsrep_cluster_status|wsrep_local_state_comment'"
 ```
 
----
 
 ## 6. Problemas encontrados y soluciones aplicadas
 
@@ -306,13 +301,11 @@ vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep
    * **Causa:** Al suspender y reanudar las máquinas en VirtualBox, algunas interfaces de red interna (`eth1`) quedaron incomunicadas en el switch virtual (100% de pérdida de paquetes) y el clúster Galera perdió el quórum al despertarse los nodos de forma asíncrona, provocando errores `500` (*Error establishing a database connection*) en WordPress.
    * **Solución:** Se reiniciaron limpiamente los tres nodos de datos con `vagrant reload serverdatosJavier serverdatos2Javier serverdatos3Javier` para restablecer la red interna y se reanudó el clúster ejecutando el procedimiento de *bootstrap* con `galera_new_cluster`.
 
----
 
 ## 7. Screencast de demostración
 
 * **Enlace al vídeo:** https://drive.google.com/file/d/1NY31Ve987XxTJEGdkpKZokEMVBiqEAfY/view?usp=sharing
 
----
 
 ## 8. Bibliografía y uso de herramientas de IA
 
