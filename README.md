@@ -146,7 +146,7 @@ Una vez finalizado el aprovisionamiento, WordPress está accesible en **`http://
 
 Todos los scripts de `provision/` están diseñados para ser **idempotentes**, de modo que ejecutar `vagrant provision` de nuevo reescribe limpiamente los ficheros de configuración sin duplicar líneas.
 
-### 3.1. Capa 4: Clúster MariaDB Galera (`provision/galera.sh`)
+### 3.1. Capa 4: Clúster MariaDB Galera
 * Se instalan `mariadb-server` y `galera-4`.
 * Cada nodo se configura en `/etc/mysql/mariadb.conf.d/60-galera.cnf` para escuchar únicamente en su IP de la red interna (`bind-address`) y formar el clúster síncrono multi-maestro:
 
