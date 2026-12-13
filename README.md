@@ -146,38 +146,75 @@ Una vez finalizado el aprovisionamiento, WordPress está accesible en **`http://
 
 ## 3. Instalación y configuración paso a paso
 
-### 3.1. Clúster MariaDB Galera y balanceo en HAProxy
-Se comprueba que los tres nodos de base de datos forman un clúster primario sincronizado (`wsrep_cluster_size = 3`, `Primary`, `Synced`) y que las consultas lanzadas desde WordPress hacia HAProxy (`192.168.50.20`) se reparten en *round-robin* entre los tres nodos:
+Todos los scripts de `provision/` están diseñados para ser **idempotentes**, de modo que ejecutar `vagrant provision` de nuevo reescribe limpiamente los ficheros de configuración sin duplicar líneas.
 
-```powershell
-vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep_cluster_size|wsrep_cluster_status|wsrep_local_state_comment|wsrep_incoming_addresses'"
-vagrant ssh serverNFSJavier -c "for i in 1 2 3 4 5 6; do sudo -u www-data wp --path=/var/www/wordpress db query 'SELECT @@hostname;' --skip-column-names; done"
+### 3.1. Capa 4: Clúster MariaDB Galera (`provision/galera.sh`)
+* Se instalan `mariadb-server` y `galera-4`.
+* Cada nodo se configura en `/etc/mysql/mariadb.conf.d/60-galera.cnf` para escuchar únicamente en su IP de la red interna (`bind-address`) y formar el clúster síncrono multi-maestro:
+
+```ini
+[mysqld]
+bind-address = 192.168.50.31   # IP interna de cada nodo (.31, .32 o .33)
+default_storage_engine = InnoDB
+binlog_format = ROW
+wsrep_on = ON
+wsrep_provider = /usr/lib/galera/libgalera_smm.so
+wsrep_cluster_name = "galera_wp"
+wsrep_cluster_address = "gcomm://192.168.50.31,192.168.50.32,192.168.50.33"
+wsrep_node_address = "192.168.50.31"
 ```
 
-![Clúster Galera y balanceo HAProxy](images/galera-haproxy.png)
+* El nodo 1 inicializa el clúster con `galera_new_cluster` y los nodos 2 y 3 se incorporan iniciando `mariadb`.
+* **Restricción de acceso:** el usuario de WordPress se crea restringido exclusivamente a la IP de HAProxy (`'wp_user'@'192.168.50.20'`), impidiendo conexiones directas desde cualquier otra máquina de la red interna. También se crea un usuario sin privilegios para los *health checks* de HAProxy.
 
-### 3.2. Almacenamiento compartido NFS y PHP-FPM remoto
-Se verifica que ambos servidores web tienen montado el recurso NFS `192.168.50.15:/var/www/wordpress` y que el proceso `php-fpm8.2` escucha peticiones FastCGI en `192.168.50.15:9000`:
+### 3.2. Capa 3: Balanceador de base de datos HAProxy (`provision/haproxy.sh`)
+* Se instala `haproxy` y se configura en `/etc/haproxy/haproxy.cfg` un *listener* en modo **TCP** en `192.168.50.20:3306` con balanceo `roundrobin` y comprobación de estado `option mysql-check`:
 
-```powershell
-vagrant ssh serverweb1Javier -c "df -h /var/www/wordpress"
-vagrant ssh serverweb2Javier -c "df -h /var/www/wordpress"
-vagrant ssh serverNFSJavier -c "sudo ss -tlnp | grep 9000"
+```haproxy
+listen mariadb_galera
+    bind 192.168.50.20:3306
+    mode tcp
+    balance roundrobin
+    option mysql-check user haproxy_check
+    server serverdatosJavier  192.168.50.31:3306 check inter 2s fall 3 rise 2
+    server serverdatos2Javier 192.168.50.32:3306 check inter 2s fall 3 rise 2
+    server serverdatos3Javier 192.168.50.33:3306 check inter 2s fall 3 rise 2
 ```
 
-![Montaje NFS y PHP-FPM remoto](images/nfs-phpfpm.png)
+* Si un nodo de Galera cae, HAProxy lo marca automáticamente como `DOWN` y reparte las conexiones únicamente entre los nodos sanos.
 
-### 3.3. Balanceo de carga HTTP en capa web
-Lanzando 6 peticiones consecutivas al balanceador, todas devuelven `HTTP/1.1 200 OK` alternando de forma equilibrada entre `serverweb1Javier` y `serverweb2Javier` según la cabecera `X-Served-By`:
+### 3.3. Capa 2 (BackEnd): Servidor NFS y PHP-FPM (`provision/nfs_php.sh`)
+* **Servidor NFS:** se instala `nfs-kernel-server` y se exporta `/var/www/wordpress` en `/etc/exports` únicamente a los dos servidores web, aplicando `root_squash` para evitar escalada de privilegios desde los clientes:
 
-```powershell
-1..6 | ForEach-Object { curl.exe -sI http://localhost:8080/ | Select-String "HTTP/|X-Served-By" }
+```text
+/var/www/wordpress 192.168.50.11(rw,sync,no_subtree_check,root_squash) 192.168.50.12(rw,sync,no_subtree_check,root_squash)
 ```
 
-![Balanceo HTTP round-robin](images/balanceo-http.png)
+* **PHP-FPM remoto:** se instalan `php8.2-fpm` y las extensiones necesarias para WordPress (`php8.2-mysql`, `php8.2-curl`, `php8.2-gd`, `php8.2-mbstring`, `php8.2-xml`, `php8.2-zip`). En `/etc/php/8.2/fpm/pool.d/www.conf` se configura la escucha por socket TCP restringida a los servidores web:
 
+```ini
+listen = 192.168.50.15:9000
+listen.allowed_clients = 192.168.50.11,192.168.50.12
+```
 
-## 4. Pruebas de alta disponibilidad (tolerancia a fallos)
+* **WordPress y WP-CLI:** se descarga WordPress en `/var/www/wordpress` (propiedad de `www-data:www-data`), se genera `wp-config.php` apuntando a `DB_HOST = 192.168.50.20` (HAProxy) y preparado para operar tras proxy inverso, y se realiza la instalación y personalización inicial mediante `wp-cli`.
+
+### 3.4. Capa 2 (BackEnd): Servidores web Nginx (`provision/web.sh`)
+* Se instalan `nfs-common` y `nginx` (el mismo script aprovisiona `serverweb1Javier` y `serverweb2Javier`).
+* **Montaje NFS persistente:** se añade la entrada correspondiente en `/etc/fstab` con `_netdev` para montar `192.168.50.15:/var/www/wordpress` en `/var/www/wordpress` automáticamente al arrancar.
+* **Configuración de Nginx:**
+  * Envía el procesamiento de ficheros `.php` al motor remoto `fastcgi_pass 192.168.50.15:9000;` e incluye explícitamente `fastcgi_param HTTP_HOST $http_host;` para conservar el puerto `:8080`.
+  * Añade la cabecera personalizada `add_header X-Served-By $hostname always;` en cada respuesta para identificar qué servidor web atendió la petición.
+  * Configura `set_real_ip_from 192.168.50.10;` y `real_ip_header X-Forwarded-For;` para registrar en los logs la IP real del visitante y no la del balanceador.
+
+### 3.5. Capa 1 (FrontEnd): Balanceador HTTP Nginx (`provision/balanceador.sh`)
+* Se instala `nginx` y se define un bloque `upstream` con ambos servidores web (`192.168.50.11` y `192.168.50.12`) con detección de fallos (`max_fails` y `fail_timeout`).
+* Se reenvían las cabeceras necesarias (`Host $http_host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`) hacia los backends.
+* Se configura un `log_format` personalizado en `/var/log/nginx/access.log` que incluye la variable `$upstream_addr` para auditar a qué servidor web se envió cada petición.
+
+---
+
+## 4. Verificaciones técnicas y pruebas de alta disponibilidad
 
 ### 4.1. Caída de un servidor web
 Se detiene el servicio `nginx` en `serverweb1Javier` y se realizan peticiones a `http://localhost:8080/`. El balanceador detecta el fallo de forma transparente y dirige todo el tráfico a `serverweb2Javier` manteniendo respuestas `200 OK`:
