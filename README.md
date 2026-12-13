@@ -1,10 +1,38 @@
-# CMS-4-capas
+# Despliegue de WordPress en Arquitectura de 4 Capas con Alta Disponibilidad
+
+## Índice
+
+1. [Introducción y arquitectura del sistema](#1-introducción-y-arquitectura-del-sistema)
+   - [Esquema de red y capas](#esquema-de-red-y-capas)
+   - [Inventario y direccionamiento IP](#inventario-y-direccionamiento-ip)
+2. [Estructura del proyecto y despliegue](#2-estructura-del-proyecto-y-despliegue)
+   - [Requisitos previos y variables de entorno](#requisitos-previos-y-variables-de-entorno)
+   - [Orden de aprovisionamiento y puesta en marcha](#orden-de-aprovisionamiento-y-puesta-en-marcha)
+3. [Instalación y configuración paso a paso](#3-instalación-y-configuración-paso-a-paso)
+   - [3.1. Capa 4: Clúster MariaDB Galera](#31-capa-4-clúster-mariadb-galera)
+   - [3.2. Capa 3: Balanceador de base de datos HAProxy](#32-capa-3-balanceador-de-base-de-datos-haproxy)
+   - [3.3. Capa 2 (BackEnd): Servidor NFS y PHP-FPM](#33-capa-2-backend-servidor-nfs-y-php-fpm)
+   - [3.4. Capa 2 (BackEnd): Servidores web Nginx](#34-capa-2-backend-servidores-web-nginx)
+   - [3.5. Capa 1 (FrontEnd): Balanceador HTTP Nginx](#35-capa-1-frontend-balanceador-http-nginx)
+4. [Verificaciones técnicas y pruebas de alta disponibilidad](#4-verificaciones-técnicas-y-pruebas-de-alta-disponibilidad)
+   - [4.1. Clúster Galera y balanceo en HAProxy](#41-clúster-galera-y-balanceo-en-haproxy)
+   - [4.2. Almacenamiento compartido NFS y PHP-FPM remoto](#42-almacenamiento-compartido-nfs-y-php-fpm-remoto)
+   - [4.3. Balanceo de carga HTTP](#43-balanceo-de-carga-http)
+   - [4.4. Tolerancia a fallos en capa web](#44-tolerancia-a-fallos-en-capa-web)
+   - [4.5. Tolerancia a fallos en capa de datos](#45-tolerancia-a-fallos-en-capa-de-datos)
+5. [Rearranque del clúster Galera tras un apagado total](#5-rearranque-del-clúster-galera-tras-un-apagado-total)
+6. [Problemas encontrados y soluciones aplicadas](#6-problemas-encontrados-y-soluciones-aplicadas)
+7. [Screencast de demostración](#7-screencast-de-demostración)
+8. [Bibliografía y uso de herramientas de IA](#8-bibliografía-y-uso-de-herramientas-de-ia)
 
 
-Proyecto de infraestructura como código (IaC) con **Vagrant** y **VirtualBox** sobre **Debian 12 (Bookworm)** que despliega un CMS **WordPress** distribuido en **4 capas desacopladas** y **8 máquinas virtuales**, con balanceo de carga en capa web y base de datos, almacenamiento compartido por NFS, ejecución remota de PHP-FPM y replicación síncrona multi-maestro mediante **MariaDB Galera Cluster**.
+## 1. Introducción y arquitectura del sistema
 
+Este proyecto implementa el despliegue automatizado del CMS **WordPress** sobre una infraestructura de **alta disponibilidad en 4 capas** basada en una pila **LEMP** (Linux, Nginx, MariaDB y PHP-FPM). Todo el entorno se aprovisiona mediante **Infraestructura como Código (IaC)** con **Vagrant**, **VirtualBox** y scripts de **Bash** idempotentes sobre máquinas virtuales **Debian 12 (`debian/bookworm64`)**.
 
-## 1. Arquitectura del sistema
+El aislamiento de red garantiza que únicamente el balanceador de entrada sea accesible desde el equipo anfitrión mediante redirección de puertos (`localhost:8080 → 80`). Las capas 2, 3 y 4 operan exclusivamente en una red interna aislada (`192.168.50.0/24`) sin exposición directa al exterior.
+
+### Esquema de red y capas
 
 ```text
                         [ Cliente / Navegador ]
@@ -178,3 +206,5 @@ vagrant ssh serverdatos3Javier -c "sudo systemctl start mariadb"
 2. **Pérdida de conectividad interna y quórum de Galera tras `vagrant suspend` / `vagrant resume`:**
    * **Causa:** Al suspender y reanudar las máquinas en VirtualBox, algunas interfaces de red interna (`eth1`) perdieron comunicación con el switch virtual (100% de pérdida de paquetes) y el clúster Galera perdió el quórum al despertarse los nodos de forma asíncrona, generando un error `500` (*Database Error*) en WordPress.
    * **Solución:** Se realizó un reinicio limpio de los nodos de base de datos con `vagrant reload serverdatosJavier serverdatos2Javier serverdatos3Javier` para restaurar la red interna y se reanudó el clúster ejecutando el procedimiento de *bootstrap* con `galera_new_cluster`.
+
+
