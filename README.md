@@ -310,7 +310,7 @@ vagrant ssh serverdatosJavier -c "sudo mariadb -e 'SHOW STATUS' | grep -E 'wsrep
 
 ## 7. Screencast de demostración
 
-* **Enlace al vídeo (máx. 10 minutos):** [Pendiente de añadir enlace al screencast]
+* **Enlace al vídeo:** https://drive.google.com/file/d/1NY31Ve987XxTJEGdkpKZokEMVBiqEAfY/view?usp=sharing
 
 ---
 
