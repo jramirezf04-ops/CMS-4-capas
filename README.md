@@ -40,14 +40,15 @@ El aislamiento de red garantiza que únicamente el balanceador de entrada sea ac
                          http://localhost:8080
                                    ▼
                  ┌───────────────────────────────────┐
-                 │  Capa 1: Balanceador HTTP (Nginx) │
+                 │  CAPA 1: Balanceador HTTP (Nginx) │
                  │         balanceadorJavier         │
+                 │       NAT (:8080->80) + intnet    │
                  └─────────────────┬─────────────────┘
                                    │ (Round-Robin)
                      ┌─────────────┴─────────────┐
                      ▼                           ▼
       ┌──────────────────────────┐ ┌──────────────────────────┐
-      │ Capa 2: Servidor Web 1   │ │ Capa 2: Servidor Web 2   │
+      │ CAPA 2: Servidor Web 1   │ │ CAPA 2: Servidor Web 2   │
       │ serverweb1Javier (.50.11)│ │ serverweb2Javier (.50.12)│
       │   Nginx + Cliente NFS    │ │   Nginx + Cliente NFS    │
       └─────────────┬────────────┘ └────────────┬─────────────┘
@@ -55,55 +56,80 @@ El aislamiento de red garantiza que únicamente el balanceador de entrada sea ac
                                   │ NFS (/var/www/wordpress) + FastCGI (:9000)
                                   ▼
                  ┌───────────────────────────────────┐
-                 │ Capa 3: Almacenamiento y PHP-FPM  │
+                 │ CAPA 2: Almacenamiento y PHP-FPM  │
                  │     serverNFSJavier (.50.15)      │
                  │   NFS Server + PHP-FPM 8.2        │
                  └─────────────────┬─────────────────┘
                                    │ TCP :3306
                                    ▼
                  ┌───────────────────────────────────┐
-                 │  Balanceador BBDD (HAProxy TCP)   │
+                 │ CAPA 3: Balanceador BBDD (HAProxy)│
                  │     proxyBBDDJavier (.50.20)      │
                  └─────────────────┬─────────────────┘
-                                   │ (Round-Robin)
+                                   │ (Round-Robin + Health Check)
            ┌───────────────────────┼───────────────────────┐
            ▼                       ▼                       ▼
 ┌─────────────────────┐ ┌─────────────────────┐ ┌─────────────────────┐
-│ Capa 4: Galera N1   │ │ Capa 4: Galera N2   │ │ Capa 4: Galera N3   │
+│ CAPA 4: Galera N1   │ │ CAPA 4: Galera N2   │ │ CAPA 4: Galera N3   │
 │ serverdatosJavier   │ │ serverdatos2Javier  │ │ serverdatos3Javier  │
 │  (.50.31) MariaDB   │ │  (.50.32) MariaDB   │ │  (.50.33) MariaDB   │
 └─────────────────────┘ └─────────────────────┘ └─────────────────────┘
           ◄──────────── Replicación síncrona Galera ────────────►
 ```
 
-### Inventario de máquinas virtuales
+### Inventario y direccionamiento IP
 
-| Capa | Hostname | IP Interna | Rol y servicios principales |
-| :--- | :--- | :--- | :--- |
-| **1. Balanceo Web** | `balanceadorJavier` | Red interna + NAT (`8080 → 80`) | Proxy inverso y balanceador HTTP con **Nginx** |
-| **2. Servidores Web** | `serverweb1Javier` | `192.168.50.11` | **Nginx** + montaje NFS cliente + cabecera `X-Served-By` |
-| **2. Servidores Web** | `serverweb2Javier` | `192.168.50.12` | **Nginx** + montaje NFS cliente + cabecera `X-Served-By` |
-| **3. Datos y PHP** | `serverNFSJavier` | `192.168.50.15` | Servidor **NFS** (`/var/www/wordpress`), **PHP-FPM 8.2** (`:9000`) y **WP-CLI** |
-| **4. Balanceo BBDD** | `proxyBBDDJavier` | `192.168.50.20` | **HAProxy** en modo TCP (`:3306`) con *health checks* a Galera |
-| **4. Base de Datos** | `serverdatosJavier` | `192.168.50.31` | **MariaDB 10.11 + Galera Cluster** (nodo *bootstrap*) |
-| **4. Base de Datos** | `serverdatos2Javier` | `192.168.50.32` | **MariaDB 10.11 + Galera Cluster** |
-| **4. Base de Datos** | `serverdatos3Javier` | `192.168.50.33` | **MariaDB 10.11 + Galera Cluster** |
+| Capa | Hostname | IP Interna (`eth1`) | RAM | Rol y servicios principales |
+| :--- | :--- | :--- | :--- | :--- |
+| **Capa 1 (FrontEnd)** | `balanceadorJavier` | `192.168.50.10` + NAT (`8080→80`) | 512 MB | Proxy inverso y balanceador HTTP (**Nginx**) |
+| **Capa 2 (BackEnd)** | `serverweb1Javier` | `192.168.50.11` | 512 MB | **Nginx** + cliente NFS + cabecera `X-Served-By` |
+| **Capa 2 (BackEnd)** | `serverweb2Javier` | `192.168.50.12` | 512 MB | **Nginx** + cliente NFS + cabecera `X-Served-By` |
+| **Capa 2 (BackEnd)** | `serverNFSJavier` | `192.168.50.15` | 512 MB | Servidor **NFS** (`/var/www/wordpress`), **PHP-FPM 8.2** (`:9000`) y **WP-CLI** |
+| **Capa 3 (Proxy BBDD)** | `proxyBBDDJavier` | `192.168.50.20` | 512 MB | **HAProxy** en modo TCP (`:3306`) con comprobación de estado |
+| **Capa 4 (Datos)** | `serverdatosJavier` | `192.168.50.31` | 1024 MB | **MariaDB 10.11 + Galera Cluster** (nodo *bootstrap*) |
+| **Capa 4 (Datos)** | `serverdatos2Javier` | `192.168.50.32` | 1024 MB | **MariaDB 10.11 + Galera Cluster** |
+| **Capa 4 (Datos)** | `serverdatos3Javier` | `192.168.50.33` | 1024 MB | **MariaDB 10.11 + Galera Cluster** |
 
+---
 
-## 2. Despliegue del entorno
+## 2. Estructura del proyecto y despliegue
 
-### Requisitos previos
-* **VirtualBox** y **Vagrant** instalados en el equipo anfitrión.
-* Archivo `.env` en la raíz del proyecto con las credenciales de base de datos y WordPress.
+```text
+CMS-4-capas/
+├── Vagrantfile               # Definición de las 8 VMs, red interna y orden de arranque
+├── .env.example              # Plantilla de variables de entorno sin credenciales reales
+├── README.md                 # Documentación técnica del proyecto
+├── images/                   # Capturas de pantalla de verificación
+└── provision/
+    ├── galera.sh             # Instalación y configuración de nodos MariaDB Galera
+    ├── haproxy.sh            # Instalación y configuración de HAProxy TCP
+    ├── nfs_php.sh            # Servidor NFS, PHP-FPM remoto y despliegue de WordPress
+    ├── web.sh                # Servidores web Nginx y montaje NFS (compartido por web1 y web2)
+    └── balanceador.sh        # Balanceador HTTP Nginx expuesto al equipo anfitrión
+```
 
-### Puesta en marcha
-Desde la raíz del proyecto (`CMS-4-capas`), levantar toda la infraestructura en orden con:
+### Requisitos previos y variables de entorno
+* **VirtualBox** y **Vagrant** instalados en el equipo anfitrión (con al menos ~6 GB de RAM libres).
+* Copiar `.env.example` a `.env` en la raíz del proyecto y definir las contraseñas deseadas antes de desplegar:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+### Orden de aprovisionamiento y puesta en marcha
+El `Vagrantfile` define las máquinas en el orden exacto de dependencias para que el despliegue sea completamente desatendido con un solo comando:
+
+1. **Capa 4 (`serverdatosJavier` → `serverdatos2Javier` → `serverdatos3Javier`):** se levanta primero el nodo *bootstrap* y se unen los otros dos nodos.
+2. **Capa 3 (`proxyBBDDJavier`):** se configura HAProxy apuntando a los tres nodos Galera ya activos.
+3. **Capa 2 (`serverNFSJavier`):** se exporta `/var/www/wordpress`, se configura PHP-FPM y se instala WordPress contra HAProxy.
+4. **Capa 2 (`serverweb1Javier`, `serverweb2Javier`):** montan el recurso NFS y configuran Nginx apuntando al PHP-FPM remoto.
+5. **Capa 1 (`balanceadorJavier`):** expone el puerto `8080` y balancea las peticiones hacia los dos servidores web.
 
 ```powershell
 vagrant up
 ```
 
-Una vez finalizado el aprovisionamiento, se comprueba el estado de las 8 máquinas y el reenvío de puertos del balanceador:
+Comprobación del estado de las 8 máquinas y del mapeo de puertos (solo el balanceador expone puerto al anfitrión):
 
 ```powershell
 vagrant status
@@ -112,11 +138,13 @@ vagrant port balanceadorJavier
 
 ![Estado de las VMs y puertos](images/vagrant-status-puertos.png)
 
-La aplicación queda accesible desde el equipo anfitrión en **`http://localhost:8080`**.
+Una vez finalizado el aprovisionamiento, WordPress está accesible en **`http://localhost:8080`**:
 
 ![Portada de WordPress](images/portada-wordpress.png)
 
-## 3. Verificaciones técnicas
+---
+
+## 3. Instalación y configuración paso a paso
 
 ### 3.1. Clúster MariaDB Galera y balanceo en HAProxy
 Se comprueba que los tres nodos de base de datos forman un clúster primario sincronizado (`wsrep_cluster_size = 3`, `Primary`, `Synced`) y que las consultas lanzadas desde WordPress hacia HAProxy (`192.168.50.20`) se reparten en *round-robin* entre los tres nodos:
